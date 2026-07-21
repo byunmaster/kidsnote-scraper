@@ -128,6 +128,7 @@ def cmd_download(args) -> int:
         include_files=args.include_files,
         overwrite=args.overwrite,
         since=args.since,
+        set_date=not args.no_date,
     )
     labels = ", ".join(CONTENT_TYPES[t]["label"] for t in types)
     out_path = os.path.expanduser(args.out)
@@ -217,6 +218,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dl.add_argument(
         "--overwrite", action="store_true", help="이미 받은 파일도 다시 받기"
+    )
+    p_dl.add_argument(
+        "--no-date",
+        action="store_true",
+        help="파일 날짜·EXIF 촬영일 보정을 하지 않음(원본 그대로)",
     )
     p_dl.add_argument(
         "--no-discover",

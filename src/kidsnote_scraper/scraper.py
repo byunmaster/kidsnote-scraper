@@ -53,6 +53,7 @@ class Attachment:
     filename: str
     size: int | None = None
     kind: str = "image"  # image | video | file
+    date: str | None = None  # 항목 날짜(YYYY-MM-DD, KST) — 파일 날짜 보정용
 
 
 @dataclass
@@ -82,6 +83,7 @@ class Scraper:
         include_files: bool = False,
         overwrite: bool = False,
         since: str | None = None,
+        set_date: bool = True,
         progress=None,
     ) -> None:
         self.client = client
@@ -96,6 +98,8 @@ class Scraper:
         self.include_files = include_files
         self.overwrite = overwrite
         self.since = since  # 'YYYY-MM-DD' 이전 항목은 건너뜀
+        # 다운로드 후 파일 날짜(mtime)와 JPEG EXIF 촬영일을 항목 날짜로 보정
+        self.set_date = set_date
         # GUI 등에서 진행 상황을 받기 위한 선택적 콜백. event dict 를 받는다.
         self.progress = progress
         # 협조적 취소용 플래그(스레드 안전). cancel() 로 설정.
@@ -196,6 +200,7 @@ class Scraper:
                 continue
             _write_metadata(item_dir, item)
             for att in attachments:
+                att.date = date
                 dest = os.path.join(item_dir, att.filename)
                 tasks.append((att, dest))
             collected += 1
@@ -273,9 +278,23 @@ class Scraper:
         return stats
 
     def _download_one(self, att: Attachment, dest: str) -> bool:
-        return self.client.download_file(
+        # 이미 받아서 날짜 보정까지 끝난 파일이면 스킵한다. EXIF 주입으로 파일
+        # 크기가 바뀌어 다운로더의 '크기 일치' 스킵이 실패 → 매번 재다운로드되는
+        # 문제를 막는다. mtime 이 항목 날짜면 우리가 처리 완료한 파일이다.
+        if (
+            self.set_date
+            and not self.overwrite
+            and att.date
+            and _already_dated(dest, att.date)
+        ):
+            return False
+        new = self.client.download_file(
             att.url, dest, expected_size=att.size, overwrite=self.overwrite
         )
+        # 날짜 보정 적용(EXIF 는 없을 때만, mtime 은 항상).
+        if self.set_date and att.date and os.path.exists(dest):
+            _apply_file_date(dest, att.date, att.kind)
+        return new
 
     def _item_dir(
         self, child_name: str, label: str, item: dict, date: str | None
@@ -417,6 +436,84 @@ def _to_kst_date(value: str) -> str:
         return dt.astimezone(_KST).date().isoformat()
     except ValueError:
         return value[:10]
+
+
+def _date_to_ts(date_str: str) -> float | None:
+    """'YYYY-MM-DD' → 그 날 정오(KST) 타임스탬프. 실패 시 None."""
+    try:
+        y, m, d = (int(x) for x in date_str[:10].split("-"))
+        return datetime(y, m, d, 12, 0, 0, tzinfo=_KST).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _already_dated(path: str, date_str: str) -> bool:
+    """파일 mtime 이 이미 항목 날짜로 설정돼 있으면 True(=처리 완료)."""
+    ts = _date_to_ts(date_str)
+    if ts is None:
+        return False
+    try:
+        return abs(os.path.getmtime(path) - ts) < 2
+    except OSError:
+        return False
+
+
+def _apply_file_date(path: str, date_str: str, kind: str) -> None:
+    """파일 날짜를 항목 날짜로 보정한다.
+
+    - 파일 수정/접근 시각(mtime)을 해당 날짜 정오(KST)로 설정 → 파일 탐색기·
+      일부 사진앱의 날짜 정렬에 반영.
+    - JPEG 은 EXIF 촬영일(DateTimeOriginal)이 없을 때만 주입 → 사진앱(애플/
+      구글 포토)의 날짜 분류에 반영하되, 기존 EXIF 는 보존.
+    정오로 고정해 시간대 경계에서 날짜가 밀리는 것을 피한다.
+    """
+    ts = _date_to_ts(date_str)
+    if ts is None:
+        return
+    # 이미 이 날짜로 보정된 파일이면 전부 건너뛴다(재실행 시 매우 빠름).
+    if _already_dated(path, date_str):
+        return
+    # EXIF 쓰기가 파일을 재작성해 mtime 을 갱신하므로, EXIF 를 먼저 하고
+    # 파일 시각(mtime)은 맨 마지막에 설정한다.
+    if kind == "image" and path.lower().endswith((".jpg", ".jpeg")):
+        _set_jpeg_exif_date(path, datetime.fromtimestamp(ts, _KST))
+    try:
+        os.utime(path, (ts, ts))
+    except OSError:
+        pass
+
+
+# EXIF(APP1)는 파일 맨 앞에 있으므로 앞부분만 읽어 촬영일 유무를 판단한다.
+_EXIF_HEAD_BYTES = 65536
+
+
+def _set_jpeg_exif_date(path: str, dt: datetime) -> None:
+    """JPEG 에 EXIF 촬영일이 없으면 주입한다(있으면 그대로 둔다).
+
+    촬영일 확인은 파일 전체가 아니라 앞부분(_EXIF_HEAD_BYTES)만 읽어서 한다.
+    실제 재작성(전체 파일)은 촬영일이 없는 경우에만 일어난다.
+    """
+    try:
+        import piexif
+    except ImportError:
+        return
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_EXIF_HEAD_BYTES)
+        exif = piexif.load(head)
+    except Exception:
+        return  # 판단 불가 → 원본을 건드리지 않음
+    exif_ifd = exif.setdefault("Exif", {})
+    if exif_ifd.get(piexif.ExifIFD.DateTimeOriginal):
+        return  # 이미 촬영일이 있음 → 보존
+    stamp = dt.strftime("%Y:%m:%d %H:%M:%S").encode()
+    exif_ifd[piexif.ExifIFD.DateTimeOriginal] = stamp
+    exif_ifd[piexif.ExifIFD.DateTimeDigitized] = stamp
+    exif.setdefault("0th", {})[piexif.ImageIFD.DateTime] = stamp
+    try:
+        piexif.insert(piexif.dump(exif), path)  # 없는 것만 전체 재작성
+    except Exception:
+        pass
 
 
 def _first_line(text: str | None) -> str:
