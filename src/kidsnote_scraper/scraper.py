@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -77,10 +78,11 @@ class Scraper:
         types: list[str] | None = None,
         endpoints: dict[str, str] | None = None,
         page_size: int = 60,
-        workers: int = 4,
+        workers: int = 8,
         include_files: bool = False,
         overwrite: bool = False,
         since: str | None = None,
+        progress=None,
     ) -> None:
         self.client = client
         self.output_dir = os.path.expanduser(output_dir)
@@ -94,17 +96,37 @@ class Scraper:
         self.include_files = include_files
         self.overwrite = overwrite
         self.since = since  # 'YYYY-MM-DD' 이전 항목은 건너뜀
+        # GUI 등에서 진행 상황을 받기 위한 선택적 콜백. event dict 를 받는다.
+        self.progress = progress
+        # 협조적 취소용 플래그(스레드 안전). cancel() 로 설정.
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        """진행 중인 수집/다운로드를 가능한 지점에서 중단시킨다."""
+        self._cancel.set()
+
+    def _emit(self, **event) -> None:
+        """진행 이벤트를 콜백으로 전달(콜백이 없거나 오류나도 무시)."""
+        if self.progress is None:
+            return
+        try:
+            self.progress(event)
+        except Exception:  # 콜백 오류가 다운로드를 막지 않도록
+            pass
 
     # ------------------------------------------------------------------
     def run(self, children: list[Child]) -> Stats:
         total = Stats()
         for child in children:
             for ctype in self.types:
+                if self._cancel.is_set():
+                    break
                 label = CONTENT_TYPES[ctype]["label"]
                 template = self.endpoints.get(ctype)
                 if not template:
                     continue
                 logger.info("▶ %s / %s 수집 시작", child.name, label)
+                self._emit(phase="content_start", child=child.name, label=label)
                 try:
                     stats = self._process_content_type(child, ctype, template)
                 except KidsNoteError as exc:
@@ -128,6 +150,21 @@ class Scraper:
                     stats.skipped,
                     stats.failed,
                 )
+                self._emit(
+                    phase="content_done",
+                    child=child.name,
+                    label=label,
+                    downloaded=stats.downloaded,
+                    skipped=stats.skipped,
+                    failed=stats.failed,
+                )
+        self._emit(
+            phase="all_done",
+            cancelled=self._cancel.is_set(),
+            downloaded=total.downloaded,
+            skipped=total.skipped,
+            failed=total.failed,
+        )
         return total
 
     # ------------------------------------------------------------------
@@ -142,6 +179,8 @@ class Scraper:
         duplicates = 0
         seen_ids: set = set()
         for item in self.client.iter_content(template, child, page_size=self.page_size):
+            if self._cancel.is_set():
+                break
             item_id = item.get("id")
             if item_id is not None:
                 if item_id in seen_ids:
@@ -164,6 +203,12 @@ class Scraper:
                 logger.info(
                     "  수집 중... %s %d건, 파일 %d개", label, collected, len(tasks)
                 )
+                self._emit(
+                    phase="collect",
+                    label=label,
+                    collected=collected,
+                    files=len(tasks),
+                )
 
         if duplicates:
             logger.info("  (중복 항목 %d건 제외됨)", duplicates)
@@ -176,15 +221,24 @@ class Scraper:
             total_files,
             self.workers,
         )
+        self._emit(
+            phase="collect_done",
+            label=label,
+            collected=collected,
+            total=total_files,
+        )
 
-        # 2) 병렬 다운로드(진행률 표시)
+        # 2) 병렬 다운로드(진행률 표시). 취소되면 대기 중 작업을 버리고 빠져나온다.
         done = 0
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=self.workers)
+        try:
             futures = {
                 pool.submit(self._download_one, att, dest): (att, dest)
                 for att, dest in tasks
             }
             for fut in as_completed(futures):
+                if self._cancel.is_set():
+                    break
                 att, dest = futures[fut]
                 try:
                     if fut.result():
@@ -204,6 +258,18 @@ class Scraper:
                         stats.skipped,
                         stats.failed,
                     )
+                    self._emit(
+                        phase="download",
+                        label=label,
+                        done=done,
+                        total=total_files,
+                        downloaded=stats.downloaded,
+                        skipped=stats.skipped,
+                        failed=stats.failed,
+                    )
+        finally:
+            # 취소 시 대기 중인 작업을 즉시 취소(진행 중 몇 개는 백그라운드에서 마무리).
+            pool.shutdown(wait=False, cancel_futures=True)
         return stats
 
     def _download_one(self, att: Attachment, dest: str) -> bool:

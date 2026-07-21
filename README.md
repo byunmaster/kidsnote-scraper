@@ -4,6 +4,10 @@
 
 키즈노트 웹/앱이 내부적으로 사용하는 JSON API를 그대로 호출해서, 로그인한 계정에 연결된 아이별로 콘텐츠를 순회하며 첨부된 원본 이미지와 고화질 영상을 폴더 구조로 정리해 저장합니다.
 
+**두 가지 방식**으로 쓸 수 있습니다:
+- **GUI(데스크톱 앱)** — 터미널이 낯선 분용. 아이디/비번 입력 → 콘텐츠 선택 → 클릭 한 번.
+- **CLI(명령줄)** — 자동화·반복 실행에 편리.
+
 > **개인 백업 용도로만 사용하세요.** 본인 자녀의 자료를, 본인 계정으로 로그인해서 내려받는 것을 전제로 합니다. 키즈노트는 공식 API를 제공하지 않으므로 엔드포인트가 예고 없이 바뀔 수 있습니다. 서버에 부담을 주지 않도록 요청 간 지연이 기본 적용되어 있습니다.
 
 ## 설치
@@ -19,7 +23,20 @@ pip install -e .          # kidsnote-scraper 명령이 설치됩니다
 
 설치 후에는 `python -m kidsnote_scraper ...` 대신 `kidsnote-scraper ...` 로 실행할 수 있습니다. (아래 예시는 두 방식 모두 동작합니다.)
 
-## 로그인 정보 설정
+## GUI(데스크톱 앱)
+
+터미널 없이 쓰고 싶다면 GUI를 사용하세요. 아이디·비밀번호를 입력하고 콘텐츠를 골라 버튼만 누르면 됩니다.
+
+```bash
+pip install -e ".[gui]"     # pywebview 포함 설치
+kidsnote-scraper gui        # 또는 kidsnote-scraper-gui
+```
+
+창에서: **로그인 → 받을 아이/콘텐츠 선택 → 저장 위치 지정 → 다운로드 시작.** 진행률과 로그가 실시간으로 표시되고, 끝나면 저장 폴더를 바로 열 수 있습니다. (기본 저장 위치는 `~/Downloads/kidsnote_download`)
+
+> 비개발자용 **실행파일(.app/.exe)** 은 추후 [Releases](../../releases)에 올릴 예정입니다. 그러면 파이썬 설치 없이 내려받아 더블클릭으로 실행할 수 있습니다.
+
+## 로그인 정보 설정 (CLI)
 
 `.env.example`을 `.env`로 복사한 뒤 값을 채웁니다. (`.env`는 `.gitignore`에 포함되어 커밋되지 않습니다.)
 
@@ -97,9 +114,16 @@ kidsnote-scraper/
 └─ src/
    └─ kidsnote_scraper/
       ├─ client.py         # 로그인 · API 호출 · 파일 다운로드
-      ├─ scraper.py        # 콘텐츠 순회 · 첨부 추출 · 폴더 정리
+      ├─ scraper.py        # 콘텐츠 순회 · 첨부 추출 · 폴더 정리 (진행 콜백 지원)
       ├─ cli.py            # 명령줄 인터페이스
-      └─ __main__.py       # python -m kidsnote_scraper 진입점
+      ├─ __main__.py       # python -m kidsnote_scraper 진입점
+      └─ gui/              # pywebview 데스크톱 앱
+         ├─ app.py         # 네이티브 창 + JS↔파이썬 브리지
+         └─ web/index.html # UI (로그인·옵션·진행률)
+packaging/
+├─ launch_gui.py          # PyInstaller 진입점
+└─ kidsnote.spec          # 크로스플랫폼 빌드 스펙
+.github/workflows/build.yml  # 태그 푸시 시 OS별 빌드 → Release 첨부
 ```
 
 ## 개발
@@ -111,6 +135,26 @@ pip install -e ".[dev]"
 ruff check src/      # 린트
 ruff format src/     # 포맷
 ```
+
+## 빌드 · 릴리스
+
+실행파일(.app/.exe)은 [PyInstaller](https://pyinstaller.org)로 만듭니다. 로컬에서:
+
+```bash
+pip install -e ".[gui]" pyinstaller
+pyinstaller packaging/kidsnote.spec --noconfirm
+# 결과: dist/KidsnoteDownloader.app (macOS) / dist/KidsnoteDownloader.exe (Windows)
+```
+
+**자동 릴리스:** `v`로 시작하는 태그를 푸시하면 GitHub Actions가 macOS(`.app` zip)와 Windows(단일 `.exe`)를 빌드해 [Releases](../../releases)에 첨부합니다.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+> macOS 앱은 서명·공증을 하지 않아 첫 실행 시 "확인되지 않은 개발자" 경고가 뜹니다. **우클릭 → 열기**로 실행하세요. (정식 배포하려면 Apple 개발자 인증서로 서명 필요)
+>
+> Linux는 현재 자동 빌드 대상이 아닙니다. 위 `pyinstaller` 명령으로 직접 빌드할 수는 있습니다.
 
 ## API 엔드포인트 확인
 

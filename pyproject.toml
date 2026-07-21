@@ -14,15 +14,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = [
+    "pywebview>=5",
+]
 dev = [
     "ruff>=0.6",
+    "pywebview>=5",
 ]
 
 [project.scripts]
 kidsnote-scraper = "kidsnote_scraper.cli:main"
 
+[project.gui-scripts]
+kidsnote-scraper-gui = "kidsnote_scraper.gui.app:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"kidsnote_scraper.gui" = ["web/*.html"]
 
 [tool.ruff]
 line-length = 88

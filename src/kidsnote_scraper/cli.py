@@ -76,6 +76,21 @@ def cmd_discover(args) -> int:
     return 0
 
 
+def cmd_gui(args) -> int:
+    """데스크톱 GUI 를 실행한다(pywebview 필요)."""
+    try:
+        from .gui.app import main as gui_main
+    except ImportError:
+        print(
+            "GUI 실행에 pywebview 가 필요합니다.\n"
+            "설치: pip install 'kidsnote-scraper[gui]'",
+            file=sys.stderr,
+        )
+        return 1
+    gui_main()
+    return 0
+
+
 def cmd_download(args) -> int:
     client = _make_client(args)
     children = _select_children(client, args.children)
@@ -174,6 +189,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_auth(p_discover)
     p_discover.set_defaults(func=cmd_discover)
 
+    p_gui = sub.add_parser("gui", help="데스크톱 GUI 실행(pywebview)")
+    p_gui.set_defaults(func=cmd_gui)
+
     p_dl = sub.add_parser("download", help="사진/동영상 다운로드")
     _add_common_auth(p_dl)
     types_help = (
@@ -189,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dl.add_argument("--page-size", type=int, default=60, help="페이지당 항목 수")
     p_dl.add_argument(
-        "--workers", type=int, default=4, help="동시 다운로드 수 (기본 4)"
+        "--workers", type=int, default=8, help="동시 다운로드 수 (기본 8)"
     )
     p_dl.add_argument("--since", default=None, help="이 날짜(YYYY-MM-DD) 이후 항목만")
     p_dl.add_argument(

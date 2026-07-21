@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>키즈노트 다운로더</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic",
+      "Segoe UI", Roboto, sans-serif;
+    background: #f4f5f7; color: #1c2330; font-size: 14px;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 22px 20px 32px; }
+  h1 { font-size: 19px; margin: 4px 0 2px; }
+  .sub { color: #6b7280; font-size: 12.5px; margin-bottom: 18px; }
+  .card {
+    background: #fff; border: 1px solid #e5e7eb; border-radius: 12px;
+    padding: 18px; margin-bottom: 16px;
+  }
+  label.fld { display: block; font-weight: 600; margin: 12px 0 5px; font-size: 13px; }
+  label.fld:first-child { margin-top: 0; }
+  input[type=text], input[type=password] {
+    width: 100%; padding: 10px 11px; border: 1px solid #d1d5db; border-radius: 8px;
+    font-size: 14px; background: #fff;
+  }
+  input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px #3b82f633; }
+  button {
+    font-size: 14px; font-weight: 600; border: none; border-radius: 8px;
+    padding: 11px 16px; cursor: pointer; background: #2563eb; color: #fff;
+  }
+  button:hover { background: #1d4ed8; }
+  button:disabled { background: #9ca3af; cursor: default; }
+  button.sec { background: #eef2ff; color: #3730a3; }
+  button.sec:hover { background: #e0e7ff; }
+  button.danger { background: #ef4444; }
+  button.danger:hover { background: #dc2626; }
+  button.danger:disabled { background: #fca5a5; }
+  .checks.locked { opacity: .55; pointer-events: none; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row input { flex: 1; }
+  .full { width: 100%; margin-top: 14px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chk {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px;
+    border: 1px solid #d1d5db; border-radius: 999px; cursor: pointer; user-select: none;
+  }
+  .chk input { accent-color: #2563eb; }
+  .chk.on { border-color: #2563eb; background: #eff6ff; }
+  .hidden { display: none !important; }
+  .err { color: #b91c1c; font-size: 13px; margin-top: 10px; min-height: 1em; }
+  .status { font-size: 13px; color: #374151; margin: 12px 0 8px; min-height: 1.1em; }
+  .bar { height: 10px; background: #e5e7eb; border-radius: 999px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0%; background: #22c55e;
+    transition: width .2s ease; }
+  .log {
+    margin-top: 12px; height: 150px; overflow: auto; background: #0f172a;
+    color: #cbd5e1; border-radius: 8px; padding: 10px 12px; font-size: 12px;
+    line-height: 1.55; white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace;
+  }
+  .muted { color: #6b7280; font-size: 12px; margin-top: 8px; }
+  .grp-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>키즈노트 다운로더</h1>
+  <div class="sub">알림장·앨범의 사진과 동영상을 한 번에 내려받습니다.</div>
+
+  <!-- 로그인 -->
+  <div class="card" id="login-card">
+    <label class="fld">아이디 (이메일 또는 전화번호)</label>
+    <input type="text" id="username" autocomplete="username" placeholder="키즈노트 아이디">
+    <label class="fld">비밀번호</label>
+    <input type="password" id="password" autocomplete="current-password" placeholder="비밀번호">
+    <button class="full" id="login-btn">로그인</button>
+    <div class="err" id="login-err"></div>
+    <div class="muted">로그인 정보는 이 컴퓨터에서만 사용되며 저장되지 않습니다.</div>
+  </div>
+
+  <!-- 옵션/다운로드 -->
+  <div class="card hidden" id="main-card">
+    <div class="grp-title">받을 아이</div>
+    <div class="checks" id="children"></div>
+
+    <div class="grp-title" style="margin-top:16px;">콘텐츠</div>
+    <div class="checks" id="types"></div>
+
+    <label class="fld" style="margin-top:16px;">저장 위치</label>
+    <div class="row">
+      <input type="text" id="outdir" readonly>
+      <button class="sec" id="pick-btn">찾기</button>
+    </div>
+
+    <button class="full" id="download-btn">다운로드 시작</button>
+
+    <div class="status" id="status"></div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="log" id="log"></div>
+    <button class="sec full hidden" id="open-btn">저장 폴더 열기</button>
+  </div>
+</div>
+
+<script>
+let META = null;
+let OUTDIR = "";
+let running = false;
+
+function $(id){ return document.getElementById(id); }
+function apiReady(){ return window.pywebview && window.pywebview.api; }
+
+function logline(text){
+  const el = $("log");
+  el.textContent += text + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+// pywebview 준비되면 초기화
+window.addEventListener("pywebviewready", init);
+async function init(){
+  META = await window.pywebview.api.get_meta();
+  OUTDIR = META.default_out;
+  $("outdir").value = OUTDIR;
+  // 콘텐츠 타입 체크박스
+  const tw = $("types");
+  META.types.forEach(t => tw.appendChild(makeChk("type", t.key, t.label, t.default)));
+}
+
+function makeChk(group, value, label, checked){
+  const wrap = document.createElement("label");
+  wrap.className = "chk" + (checked ? " on" : "");
+  const cb = document.createElement("input");
+  cb.type = "checkbox"; cb.value = value; cb.dataset.group = group;
+  cb.checked = !!checked;
+  cb.addEventListener("change", () => wrap.classList.toggle("on", cb.checked));
+  const span = document.createElement("span");
+  span.textContent = label;
+  wrap.appendChild(cb); wrap.appendChild(span);
+  return wrap;
+}
+
+function checkedValues(group){
+  return [...document.querySelectorAll(`input[data-group=${group}]`)]
+    .filter(c => c.checked).map(c => c.value);
+}
+
+// 로그인
+// 아이디/비번 칸에서 Enter → 로그인
+["username", "password"].forEach(id => {
+  $(id).addEventListener("keydown", e => {
+    if (e.key === "Enter" && !$("login-btn").disabled) $("login-btn").click();
+  });
+});
+
+$("login-btn").addEventListener("click", async () => {
+  const u = $("username").value.trim();
+  const p = $("password").value;
+  if (!u || !p){ $("login-err").textContent = "아이디와 비밀번호를 입력하세요."; return; }
+  $("login-btn").disabled = true; $("login-btn").textContent = "로그인 중...";
+  $("login-err").textContent = "";
+  const res = await window.pywebview.api.login(u, p);
+  $("login-btn").disabled = false; $("login-btn").textContent = "로그인";
+  if (!res.ok){ $("login-err").textContent = res.error; return; }
+  // 아이 체크박스 구성
+  const cw = $("children");
+  cw.innerHTML = "";
+  res.children.forEach(c => cw.appendChild(makeChk("child", String(c.id), c.name, true)));
+  if (res.children.length === 0){
+    cw.innerHTML = "<div class='muted'>연결된 아이가 없습니다.</div>";
+  }
+  $("login-card").classList.add("hidden");
+  $("main-card").classList.remove("hidden");
+});
+
+// 폴더 선택
+$("pick-btn").addEventListener("click", async () => {
+  const dir = await window.pywebview.api.choose_folder();
+  if (dir){ OUTDIR = dir; $("outdir").value = dir; }
+});
+
+// 다운로드 버튼: 대기 중엔 "다운로드 시작", 실행 중엔 "중단"으로 동작
+$("download-btn").addEventListener("click", async () => {
+  if (running){
+    // 실행 중 → 중단
+    const b = $("download-btn");
+    b.disabled = true; b.textContent = "중단 중...";
+    $("status").textContent = "중단하는 중... (진행 중인 파일은 마무리됩니다)";
+    await window.pywebview.api.cancel_download();
+    return;
+  }
+  const types = checkedValues("type");
+  const children = checkedValues("child").map(Number);
+  if (types.length === 0){ $("status").textContent = "콘텐츠를 하나 이상 선택하세요."; return; }
+  if (children.length === 0){ $("status").textContent = "아이를 하나 이상 선택하세요."; return; }
+  startRunUI();
+  $("log").textContent = ""; setBar(0);
+  const res = await window.pywebview.api.start_download({ types, children, out: OUTDIR });
+  if (!res.ok){ finishRun(); $("status").textContent = res.error; }
+});
+
+$("open-btn").addEventListener("click", () => {
+  window.pywebview.api.open_folder(OUTDIR);
+});
+
+function setBar(pct){ $("bar").style.width = Math.max(0, Math.min(100, pct)) + "%"; }
+
+// 실행 중 입력 잠금(폴더 변경·선택 잠금)
+function setControls(locked){
+  $("pick-btn").disabled = locked;
+  $("children").classList.toggle("locked", locked);
+  $("types").classList.toggle("locked", locked);
+}
+function startRunUI(){
+  running = true;
+  setControls(true);
+  const b = $("download-btn");
+  b.disabled = false; b.textContent = "중단"; b.classList.add("danger");
+  $("open-btn").classList.add("hidden");
+}
+function finishRun(){
+  running = false;
+  setControls(false);
+  const b = $("download-btn");
+  b.disabled = false; b.textContent = "다운로드 시작"; b.classList.remove("danger");
+}
+
+// 백엔드가 밀어주는 진행 이벤트
+window.onProgress = function(ev){
+  switch (ev.phase){
+    case "start":
+      OUTDIR = ev.out; $("outdir").value = ev.out;
+      $("status").textContent = "시작합니다..."; break;
+    case "content_start":
+      logline(`▶ ${ev.child} / ${ev.label} 수집 시작`); setBar(0); break;
+    case "collect":
+      $("status").textContent = `수집 중: ${ev.label} ${ev.collected}건 (파일 ${ev.files}개)`;
+      break;
+    case "collect_done":
+      logline(`  ${ev.label} ${ev.collected}건, 파일 ${ev.total}개 — 다운로드`);
+      $("status").textContent = `${ev.label} 다운로드 시작: ${ev.total}개`;
+      setBar(ev.total ? 0 : 100);
+      break;
+    case "download":
+      setBar(ev.total ? (ev.done / ev.total * 100) : 100);
+      $("status").textContent =
+        `${ev.label} 다운로드 ${ev.done}/${ev.total} (받음 ${ev.downloaded}, 스킵 ${ev.skipped}, 실패 ${ev.failed})`;
+      break;
+    case "content_done":
+      logline(`◀ ${ev.label} 완료 — 받음 ${ev.downloaded}, 스킵 ${ev.skipped}, 실패 ${ev.failed}`);
+      break;
+    case "all_done": {
+      const summary = `받음 ${ev.downloaded}, 스킵 ${ev.skipped}, 실패 ${ev.failed}`;
+      if (ev.cancelled){
+        $("status").textContent = `중단됨 — ${summary}`;
+        logline(`\n⏹ 중단됨 — ${summary}`);
+      } else {
+        setBar(100);
+        $("status").textContent = `완료! ${summary}`;
+        logline(`\n✅ 전체 완료 — ${summary}`);
+      }
+      $("open-btn").classList.remove("hidden");
+      finishRun();
+      break;
+    }
+    case "error":
+      logline(`\n⚠️ 오류: ${ev.error}`);
+      $("status").textContent = "오류: " + ev.error;
+      finishRun();
+      break;
+  }
+};
+</script>
+</body>
+</html>
