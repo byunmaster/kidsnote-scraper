@@ -13,5 +13,15 @@ venv/
 *.egg-info/
 .pytest_cache/
 
+# 빌드 산출물(PyInstaller 등)
+build/
+dist/
+# PyInstaller 자동생성 spec 은 무시하되, 우리 빌드 스펙은 추적한다.
+*.spec
+!packaging/kidsnote.spec
+
+# 아이콘 생성 중간물(.icns 만들 때 쓰는 iconset)
+packaging/icon.iconset/
+
 # OS
 .DS_Store

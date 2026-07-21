@@ -285,7 +285,8 @@ class Scraper:
         title = item.get("title") or _first_line(item.get("content", "")) or ""
         base = _sanitize(date or "nodate")
         if title:
-            base = f"{base}_{_sanitize(title)[:40]}"
+            # 먼저 40자로 자른 뒤 정제 → 잘린 끝의 공백/마침표까지 제거된다.
+            base = f"{base}_{_sanitize(title[:40])}"
         parent = os.path.join(self.output_dir, _sanitize(child_name), _sanitize(label))
         candidate = os.path.join(parent, base)
         item_id = item.get("id")
@@ -379,10 +380,14 @@ def _video_attachment(video: dict) -> Attachment | None:
 # 헬퍼
 # ----------------------------------------------------------------------
 _INVALID = re.compile(r'[\\/:*?"<>|\n\r\t]+')
+# 이름 끝의 공백/마침표(일반·전각) — Windows 는 이런 이름을 금지한다.
+_TRAILING = " .\t　"
 
 
 def _sanitize(name: str) -> str:
-    name = _INVALID.sub("_", str(name)).strip().strip(".")
+    name = _INVALID.sub("_", str(name))
+    # 양끝 공백/마침표 제거(Windows 호환). strip 은 지정 문자 집합을 모두 제거.
+    name = name.strip().strip(_TRAILING)
     return name or "untitled"
 
 

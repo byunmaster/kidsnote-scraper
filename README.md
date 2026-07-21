@@ -146,15 +146,21 @@ pyinstaller packaging/kidsnote.spec --noconfirm
 # 결과: dist/KidsnoteDownloader.app (macOS) / dist/KidsnoteDownloader.exe (Windows)
 ```
 
-**자동 릴리스:** `v`로 시작하는 태그를 푸시하면 GitHub Actions가 macOS(`.app` zip)와 Windows(단일 `.exe`)를 빌드해 [Releases](../../releases)에 첨부합니다.
+**자동 릴리스:** `v`로 시작하는 태그를 푸시하면 GitHub Actions가 macOS(`.app` zip)와 Windows(단일 `.exe`)를 빌드해 [Releases](../../releases)에 첨부합니다. 버전 올리기·태그·푸시는 스크립트로 한 번에 합니다(↑↓로 patch/minor/major 선택):
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+./scripts/release.sh
+```
+
+수동으로 하려면:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
 ```
 
 > macOS 앱은 서명·공증을 하지 않아 첫 실행 시 "확인되지 않은 개발자" 경고가 뜹니다. **우클릭 → 열기**로 실행하세요. (정식 배포하려면 Apple 개발자 인증서로 서명 필요)
 >
-> Linux는 현재 자동 빌드 대상이 아닙니다. 위 `pyinstaller` 명령으로 직접 빌드할 수는 있습니다.
+> Linux는 자동 빌드 대상이 아닙니다. 필요하면 위 `pyinstaller` 명령으로 직접 빌드하거나 CLI로 사용하세요.
 
 ## API 엔드포인트 확인
 

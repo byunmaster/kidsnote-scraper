@@ -1,0 +1,74 @@
+name: Build & Release
+
+# v로 시작하는 태그(v1.0.0 등)를 푸시하면 OS별로 빌드해 Release에 첨부한다.
+# Actions 탭에서 수동 실행(workflow_dispatch)도 가능하다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # Release 생성/자산 업로드용
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: KidsnoteDownloader-macos.zip
+          - os: windows-latest
+            asset: KidsnoteDownloader.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[gui]" pyinstaller
+
+      - name: Build
+        run: pyinstaller packaging/kidsnote.spec --noconfirm
+
+      # macOS: .app 을 zip 으로
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            KidsnoteDownloader.app ../KidsnoteDownloader-macos.zip
+
+      # Windows: 단일 exe 를 루트로 복사(업로드 경로 통일)
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item dist/KidsnoteDownloader.exe KidsnoteDownloader.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    name: Publish Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
