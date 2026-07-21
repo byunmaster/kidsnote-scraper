@@ -1,0 +1,17 @@
+# 로그인 정보 — 절대 커밋 금지
+.env
+
+# 다운로드 결과물
+kidsnote_download/
+*.part
+
+# 파이썬
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# OS
+.DS_Store
