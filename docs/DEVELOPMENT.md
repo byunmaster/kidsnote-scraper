@@ -104,6 +104,7 @@ kidsnote-downloader/
 │  ├─ launch_gui.py          # PyInstaller 진입점
 │  ├─ kidsnote.spec          # 빌드 스펙 (mac .app / win .exe)
 │  └─ make_icon.py, icon.*   # 앱 아이콘
+├─ tests/gui_harness.js      # GUI 프런트엔드 로직 테스트 (node)
 ├─ .github/workflows/build.yaml   # 태그 푸시 시 OS별 빌드 → Release 첨부
 └─ src/kidsnote_downloader/
    ├─ client.py              # 로그인 · API 호출 · 파일 다운로드
@@ -124,6 +125,21 @@ pip install -e ".[dev]"
 ruff check src/      # 린트
 ruff format src/     # 포맷
 ```
+
+### GUI 로직 테스트
+
+`gui/web/index.html` 의 프런트엔드 로직은 node 로 검사합니다. 브라우저·pywebview
+없이 `<script>` 블록만 떼어내 최소 DOM 스텁 위에서 실행하고, 파이썬 브리지 자리에
+가짜 구현을 꽂아 **실패 상황**(브리지 미준비, 호출 예외, `{ok:false}` 응답)을
+주입합니다. 검사 항목은 "사유를 사용자에게 알리는가"와 "버튼이 항상 다시 시도
+가능한 상태로 돌아오는가"(소프트락 방지)입니다.
+
+```bash
+node tests/gui_harness.js
+```
+
+UI 동작이나 오류 처리를 건드렸다면 커밋 전에 실행하세요. 렌더링(CSS·레이아웃)과
+실제 WebView 동작은 이 테스트의 범위가 아닙니다.
 
 ## 빌드 · 릴리스
 
