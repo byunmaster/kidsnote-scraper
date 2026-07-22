@@ -121,6 +121,7 @@ class Scraper:
     # ------------------------------------------------------------------
     def run(self, children: list[Child]) -> Stats:
         total = Stats()
+        errors = 0  # 아이/콘텐츠 조합 단위로 통째로 실패한 횟수
         for child in children:
             for ctype in self.types:
                 if self._cancel.is_set():
@@ -133,7 +134,10 @@ class Scraper:
                 self._emit(phase="content_start", child=child.name, label=label)
                 try:
                     stats = self._process_content_type(child, ctype, template)
-                except KidsNoteError as exc:
+                except (KidsNoteError, OSError) as exc:
+                    # 이 조합만 건너뛰고 나머지는 계속한다. 다만 조용히 넘어가면
+                    # 일부만 받고도 '완료'로 보이므로 UI 에도 반드시 알린다.
+                    errors += 1
                     logger.error(
                         "  %s / %s 실패: %s (엔드포인트: %s)",
                         child.name,
@@ -143,6 +147,12 @@ class Scraper:
                     )
                     logger.error(
                         "  → 'discover' 명령으로 올바른 엔드포인트를 찾아보세요."
+                    )
+                    self._emit(
+                        phase="content_error",
+                        child=child.name,
+                        label=label,
+                        error=str(exc),
                     )
                     continue
                 total.merge(stats)
@@ -162,12 +172,19 @@ class Scraper:
                     skipped=stats.skipped,
                     failed=stats.failed,
                 )
+        if errors:
+            logger.warning(
+                "일부 콘텐츠를 받지 못했습니다(%d건). 재실행하면 이미 "
+                "받은 파일은 건너뜁니다.",
+                errors,
+            )
         self._emit(
             phase="all_done",
             cancelled=self._cancel.is_set(),
             downloaded=total.downloaded,
             skipped=total.skipped,
             failed=total.failed,
+            errors=errors,
         )
         return total
 

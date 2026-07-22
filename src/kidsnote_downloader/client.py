@@ -36,7 +36,76 @@ DEFAULT_TZ = "Asia/Seoul"
 
 
 class KidsNoteError(Exception):
-    """API 호출 실패를 나타내는 예외."""
+    """API 호출 실패를 나타내는 예외.
+
+    메시지는 그대로 사용자에게 보여지므로 기술 용어(HTTP 코드, 예외 이름)를
+    노출하지 않는다. 원인 추적용 기술 상세는 로그로만 남기고, 화면에는
+    끝에 짧은 식별 코드(예: ``(코드: TIMEOUT)``)만 덧붙인다.
+    """
+
+
+def _network_message(exc: Exception) -> str:
+    """네트워크 예외를 사용자용 안내 문구로 바꾼다."""
+    if isinstance(exc, requests.Timeout):
+        return (
+            "키즈노트 서버가 응답하지 않습니다. "
+            "잠시 후 다시 시도해 주세요. (코드: TIMEOUT)"
+        )
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return (
+            "인터넷 연결(프록시) 설정 때문에 접속하지 못했습니다. "
+            "회사·학교 네트워크라면 다른 네트워크에서 시도해 보세요. (코드: PROXY)"
+        )
+    if isinstance(exc, requests.exceptions.SSLError):
+        return (
+            "보안 연결에 실패했습니다. 백신이나 방화벽이 막고 있을 수 있습니다. "
+            "(코드: SSL)"
+        )
+    return (
+        "키즈노트에 접속하지 못했습니다. 인터넷 연결을 확인한 뒤 "
+        "다시 시도해 주세요. (코드: NETWORK)"
+    )
+
+
+def _login_message(status: int, err_code: str) -> str:
+    """로그인 실패 응답을 사용자용 안내 문구로 바꾼다."""
+    code = err_code.lower()
+    if status in (400, 401, 403) and (
+        not code or any(k in code for k in ("password", "invalid", "not_found", "user"))
+    ):
+        return "아이디 또는 비밀번호가 올바르지 않습니다. 다시 확인해 주세요."
+    if status == 429:
+        return (
+            "로그인 시도가 많아 잠시 제한되었습니다. "
+            "몇 분 뒤에 다시 시도해 주세요. (코드: BUSY)"
+        )
+    if status >= 500:
+        return (
+            "키즈노트 서버에 일시적인 문제가 있습니다. "
+            "잠시 후 다시 시도해 주세요. (코드: SERVER)"
+        )
+    return (
+        "로그인하지 못했습니다. 아이디와 비밀번호를 확인하거나 "
+        f"잠시 후 다시 시도해 주세요. (코드: L{status})"
+    )
+
+
+def _http_message(status: int, *, code: str) -> str:
+    """HTTP 상태 코드를 사용자용 안내 문구로 바꾼다."""
+    if status == 429:
+        return (
+            "요청이 너무 많아 잠시 제한되었습니다. "
+            "몇 분 뒤에 다시 시도해 주세요. (코드: BUSY)"
+        )
+    if status >= 500:
+        return (
+            "키즈노트 서버에 일시적인 문제가 있습니다. "
+            "잠시 후 다시 시도해 주세요. (코드: SERVER)"
+        )
+    return (
+        "키즈노트에서 정보를 가져오지 못했습니다. "
+        f"잠시 후 다시 시도해 주세요. (코드: {code}{status})"
+    )
 
 
 @dataclass
@@ -97,7 +166,8 @@ class KidsNoteClient:
         try:
             resp = self.session.post(LOGIN_URL, json=payload, timeout=self.timeout)
         except requests.RequestException as exc:  # 네트워크 레벨 오류
-            raise KidsNoteError(f"로그인 요청 실패: {exc}") from exc
+            logger.warning("로그인 요청 실패(네트워크): %r", exc)
+            raise KidsNoteError(_network_message(exc)) from exc
 
         # 응답 본문 파싱 (실패해도 계속 진행)
         try:
@@ -106,11 +176,14 @@ class KidsNoteClient:
             data = {}
 
         if resp.status_code >= 400:
-            err = data.get("err_code") or data.get("detail") or resp.text[:200]
-            raise KidsNoteError(
-                f"로그인 실패 (HTTP {resp.status_code}): {err}. "
-                "아이디/비밀번호를 확인하세요."
+            err = str(data.get("err_code") or data.get("detail") or "")
+            logger.warning(
+                "로그인 실패: HTTP %s, err_code=%s, body=%.200s",
+                resp.status_code,
+                err or "-",
+                resp.text,
             )
+            raise KidsNoteError(_login_message(resp.status_code, err))
 
         # requests.Session 이 Set-Cookie 를 자동 저장하지만,
         # 일부 응답은 session_id 를 본문으로만 준다. 이 경우 직접 심는다.
@@ -123,9 +196,11 @@ class KidsNoteClient:
             )
 
         if "session_id" not in self.session.cookies and not session_id:
+            logger.error("로그인 응답에 세션 쿠키가 없습니다: %.200s", resp.text)
             raise KidsNoteError(
-                "로그인은 됐으나 세션 쿠키를 찾지 못했습니다. "
-                "API 응답 형식이 바뀌었을 수 있습니다."
+                "로그인에는 성공했지만 접속 정보를 받지 못했습니다. "
+                "키즈노트 쪽 변경일 수 있으니 잠시 후 다시 시도해 주세요. "
+                "(코드: SESSION)"
             )
 
         self._logged_in = True
@@ -254,8 +329,9 @@ class KidsNoteClient:
         try:
             with self.session.get(url, stream=True, timeout=self.timeout) as resp:
                 if resp.status_code != 200:
+                    logger.warning("다운로드 실패: %s (HTTP %s)", url, resp.status_code)
                     raise KidsNoteError(
-                        f"다운로드 실패 (HTTP {resp.status_code}): {url}"
+                        f"파일을 내려받지 못했습니다. (코드: D{resp.status_code})"
                     )
                 with open(tmp_path, "wb") as fh:
                     for chunk in resp.iter_content(chunk_size=1 << 16):
@@ -264,7 +340,15 @@ class KidsNoteClient:
             os.replace(tmp_path, dest_path)
         except requests.RequestException as exc:
             _safe_remove(tmp_path)
-            raise KidsNoteError(f"다운로드 실패: {url} ({exc})") from exc
+            logger.warning("다운로드 실패(네트워크): %s (%r)", url, exc)
+            raise KidsNoteError(_network_message(exc)) from exc
+        except OSError as exc:  # 디스크 공간 부족·권한 등
+            _safe_remove(tmp_path)
+            logger.warning("파일 저장 실패: %s (%r)", dest_path, exc)
+            raise KidsNoteError(
+                "파일을 저장하지 못했습니다. 저장 위치의 여유 공간과 "
+                "권한을 확인해 주세요. (코드: DISK)"
+            ) from exc
         except BaseException:
             _safe_remove(tmp_path)
             raise
@@ -279,17 +363,24 @@ class KidsNoteClient:
         try:
             resp = self.session.get(url, params=params, timeout=self.timeout)
         except requests.RequestException as exc:
-            raise KidsNoteError(f"요청 실패: {url} ({exc})") from exc
-        if resp.status_code == 403:
+            logger.warning("요청 실패(네트워크): %s (%r)", url, exc)
+            raise KidsNoteError(_network_message(exc)) from exc
+        if resp.status_code in (401, 403):
+            logger.warning("접근 거부: %s (HTTP %s)", url, resp.status_code)
             raise KidsNoteError(
-                f"접근 거부(403): {url} — 로그인 세션이 만료됐거나 권한이 없습니다."
+                "키즈노트 접속이 만료되었습니다. 다시 로그인해 주세요. (코드: LOGOUT)"
             )
         if resp.status_code != 200:
-            raise KidsNoteError(f"요청 실패 (HTTP {resp.status_code}): {url}")
+            logger.warning("요청 실패: %s (HTTP %s)", url, resp.status_code)
+            raise KidsNoteError(_http_message(resp.status_code, code="R"))
         try:
             return resp.json()
         except ValueError as exc:
-            raise KidsNoteError(f"JSON 파싱 실패: {url}") from exc
+            logger.warning("응답 형식 오류: %s (%.200s)", url, resp.text)
+            raise KidsNoteError(
+                "키즈노트에서 받은 정보를 읽지 못했습니다. "
+                "잠시 후 다시 시도해 주세요. (코드: FORMAT)"
+            ) from exc
 
     def probe(self, url: str) -> tuple[int, int | None]:
         """엔드포인트 존재 여부 확인용. (status_code, results 개수) 반환."""

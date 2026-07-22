@@ -60,6 +60,7 @@
   }
   .muted { color: #6b7280; font-size: 12px; margin-top: 8px; }
   .grp-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+
 </style>
 </head>
 <body>
@@ -73,7 +74,7 @@
     <input type="text" id="username" autocomplete="username" placeholder="키즈노트 아이디">
     <label class="fld">비밀번호</label>
     <input type="password" id="password" autocomplete="current-password" placeholder="비밀번호">
-    <button class="full" id="login-btn">로그인</button>
+    <button class="full" id="login-btn" disabled>준비 중...</button>
     <div class="err" id="login-err"></div>
     <div class="muted">로그인 정보는 이 컴퓨터에서만 사용되며 저장되지 않습니다.</div>
   </div>
@@ -115,16 +116,136 @@ function logline(text){
   el.scrollTop = el.scrollHeight;
 }
 
-// pywebview 준비되면 초기화
+// ====================================================================
+// 공통 에러 처리
+// 모든 실패는 fail() 한 곳으로 모인다. 사유를 알림으로 보여주고 UI 를
+// 항상 "다시 시도 가능한" 상태로 되돌린다(버튼이 잠긴 채 멈추는 것 방지).
+// ====================================================================
+// 사용자에게 보여도 되는(=문구가 다듬어진) 오류만 friendly 로 표시한다.
+// 그 외의 내부 오류는 콘솔에만 남기고 화면에는 일반 안내 문구를 쓴다.
+function appError(msg){
+  const e = new Error(msg);
+  e.friendly = true;
+  return e;
+}
+
+function errText(e){
+  if (e && e.friendly && e.message) return e.message;
+  console.error("unexpected error:", e);
+  return "예기치 못한 문제가 발생했습니다. 다시 시도해 주세요. (코드: APP)";
+}
+
+// 잠긴 버튼을 모두 조작 가능한 상태로 되돌린다.
+function resetUI(){
+  const lb = $("login-btn");
+  lb.disabled = !initialized;
+  lb.textContent = initialized ? "로그인" : "준비 중...";
+  const db = $("download-btn");
+  db.disabled = false;
+  db.textContent = running ? "중단" : "다운로드 시작";
+  db.classList.toggle("danger", running);
+  $("pick-btn").disabled = running;
+}
+
+// alert 가 막혀 있는 백엔드에서도 사유가 사라지지 않도록 화면에도 남긴다.
+// 네이티브 alert 의 아이콘은 앱 번들 아이콘이라 빌드본에서는 앱 아이콘이 뜬다.
+// setStatus=false 면 상단 상태줄은 건드리지 않는다(요약을 덮어쓰지 않도록).
+function notify(msg, setStatus){
+  if ($("login-card").classList.contains("hidden")){
+    if (setStatus){
+      $("status").textContent = "오류: " + msg;
+      logline("\n⚠️ " + msg);
+    }
+  } else {
+    $("login-err").textContent = msg;
+  }
+  try { window.alert(msg); } catch (_){ /* alert 미지원 백엔드 */ }
+}
+
+function showError(msg){ notify(msg, true); }
+
+function fail(e){
+  const msg = errText(e);
+  try { resetUI(); } catch (_){ /* 복구 실패해도 알림은 띄운다 */ }
+  showError(msg);
+}
+
+// 파이썬 브릿지 호출 공통 래퍼.
+// 브릿지 미준비 / 호출 예외 / {ok:false} 응답을 모두 예외 하나로 통일한다.
+async function api(method, ...args){
+  if (!apiReady()){
+    throw appError("앱을 준비하는 중입니다. 잠시 후 다시 시도해 주세요.");
+  }
+  let res;
+  try {
+    res = await window.pywebview.api[method](...args);
+  } catch (e){
+    // 기술적인 내용은 콘솔에만 남기고 화면에는 안내 문구만 보여준다.
+    console.error("bridge call failed:", method, e);
+    throw appError(
+      "앱에서 문제가 발생해 요청을 처리하지 못했습니다. " +
+      "다시 시도해 주세요. (코드: BRIDGE)"
+    );
+  }
+  if (res && res.ok === false){
+    // 파이썬이 돌려주는 문구는 이미 사용자용으로 다듬어져 있다.
+    throw appError(res.error || "요청을 처리하지 못했습니다. 다시 시도해 주세요.");
+  }
+  return res;
+}
+
+// 이벤트 핸들러 공통 래퍼. recover 는 실패 시 되돌릴 추가 상태 정리.
+function handler(fn, recover){
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (e){
+      if (recover){ try { recover(); } catch (_){} }
+      fail(e);
+    }
+  };
+}
+
+// 어디서도 잡지 못한 오류의 최종 안전망.
+window.addEventListener("unhandledrejection", ev => {
+  ev.preventDefault();
+  fail(ev.reason);
+});
+window.addEventListener("error", ev => { fail(ev.error || ev.message); });
+
+// pywebview 준비되면 초기화.
+// 브릿지(window.pywebview.api)는 창이 뜬 뒤에야 주입된다. 윈도우(WebView2)에선
+// 이 지연이 수 초까지 벌어져서, 그 전에 로그인 버튼을 누르면 아무 반응 없이
+// 멈춘 것처럼 보였다. 준비되기 전엔 버튼을 잠가 둔다.
+let initialized = false;
+let initFailed = false;
 window.addEventListener("pywebviewready", init);
 async function init(){
-  META = await window.pywebview.api.get_meta();
-  OUTDIR = META.default_out;
-  $("outdir").value = OUTDIR;
-  // 콘텐츠 타입 체크박스
-  const tw = $("types");
-  META.types.forEach(t => tw.appendChild(makeChk("type", t.key, t.label, t.default)));
+  if (initialized) return;
+  initialized = true;
+  try {
+    META = await api("get_meta");
+    OUTDIR = META.default_out;
+    $("outdir").value = OUTDIR;
+    // 콘텐츠 타입 체크박스
+    const tw = $("types");
+    tw.innerHTML = "";
+    META.types.forEach(t => tw.appendChild(makeChk("type", t.key, t.label, t.default)));
+  } catch (e){
+    // 초기화가 실패하면 로그인 버튼이 영영 안 풀린다. 상태를 되돌려
+    // 아래 감시 타이머가 계속 재시도하게 하고, 알림은 한 번만 띄운다.
+    initialized = false;
+    if (!initFailed){ initFailed = true; fail(e); }
+    return;
+  }
+  initFailed = false;
+  $("login-btn").disabled = false;
+  $("login-btn").textContent = "로그인";
+  $("username").focus();
 }
+
+// 이벤트를 놓쳤거나(등록 전 발생) 초기화가 실패한 경우를 위한 재시도 감시.
+setInterval(() => { if (!initialized && apiReady()) init(); }, 1000);
 
 function makeChk(group, value, label, checked){
   const wrap = document.createElement("label");
@@ -148,44 +269,58 @@ function checkedValues(group){
 // 아이디/비번 칸에서 Enter → 로그인
 ["username", "password"].forEach(id => {
   $(id).addEventListener("keydown", e => {
+    // 한글 IME 조합 확정용 Enter 가 로그인으로 새지 않도록 한다.
+    if (e.isComposing) return;
     if (e.key === "Enter" && !$("login-btn").disabled) $("login-btn").click();
   });
 });
 
-$("login-btn").addEventListener("click", async () => {
+// 실패해도 handler() 가 버튼을 되돌리므로 어느 경로로든 재시도할 수 있다.
+$("login-btn").addEventListener("click", handler(async () => {
   const u = $("username").value.trim();
   const p = $("password").value;
   if (!u || !p){ $("login-err").textContent = "아이디와 비밀번호를 입력하세요."; return; }
   $("login-btn").disabled = true; $("login-btn").textContent = "로그인 중...";
   $("login-err").textContent = "";
-  const res = await window.pywebview.api.login(u, p);
-  $("login-btn").disabled = false; $("login-btn").textContent = "로그인";
-  if (!res.ok){ $("login-err").textContent = res.error; return; }
+  let res;
+  try {
+    res = await api("login", u, p);
+  } finally {
+    $("login-btn").disabled = false; $("login-btn").textContent = "로그인";
+  }
   // 아이 체크박스 구성
   const cw = $("children");
   cw.innerHTML = "";
-  res.children.forEach(c => cw.appendChild(makeChk("child", String(c.id), c.name, true)));
-  if (res.children.length === 0){
+  const kids = res.children || [];
+  kids.forEach(c => cw.appendChild(makeChk("child", String(c.id), c.name, true)));
+  if (kids.length === 0){
     cw.innerHTML = "<div class='muted'>연결된 아이가 없습니다.</div>";
   }
   $("login-card").classList.add("hidden");
   $("main-card").classList.remove("hidden");
-});
+}));
 
 // 폴더 선택
-$("pick-btn").addEventListener("click", async () => {
-  const dir = await window.pywebview.api.choose_folder();
+$("pick-btn").addEventListener("click", handler(async () => {
+  const res = await api("choose_folder");
+  const dir = res && res.path;
   if (dir){ OUTDIR = dir; $("outdir").value = dir; }
-});
+}));
 
 // 다운로드 버튼: 대기 중엔 "다운로드 시작", 실행 중엔 "중단"으로 동작
-$("download-btn").addEventListener("click", async () => {
+$("download-btn").addEventListener("click", handler(async () => {
   if (running){
     // 실행 중 → 중단
     const b = $("download-btn");
     b.disabled = true; b.textContent = "중단 중...";
     $("status").textContent = "중단하는 중... (진행 중인 파일은 마무리됩니다)";
-    await window.pywebview.api.cancel_download();
+    try {
+      await api("cancel_download");
+    } catch (e){
+      // 중단 요청이 실패해도 버튼은 다시 누를 수 있어야 한다.
+      b.disabled = false; b.textContent = "중단";
+      throw e;
+    }
     return;
   }
   const types = checkedValues("type");
@@ -194,13 +329,17 @@ $("download-btn").addEventListener("click", async () => {
   if (children.length === 0){ $("status").textContent = "아이를 하나 이상 선택하세요."; return; }
   startRunUI();
   $("log").textContent = ""; setBar(0);
-  const res = await window.pywebview.api.start_download({ types, children, out: OUTDIR });
-  if (!res.ok){ finishRun(); $("status").textContent = res.error; }
-});
+  try {
+    await api("start_download", { types, children, out: OUTDIR });
+  } catch (e){
+    finishRun();  // 시작에 실패했으면 '실행 중' UI 를 해제한다
+    throw e;
+  }
+}));
 
-$("open-btn").addEventListener("click", () => {
-  window.pywebview.api.open_folder(OUTDIR);
-});
+$("open-btn").addEventListener("click", handler(async () => {
+  await api("open_folder", OUTDIR);
+}));
 
 function setBar(pct){ $("bar").style.width = Math.max(0, Math.min(100, pct)) + "%"; }
 
@@ -224,8 +363,14 @@ function finishRun(){
   b.disabled = false; b.textContent = "다운로드 시작"; b.classList.remove("danger");
 }
 
-// 백엔드가 밀어주는 진행 이벤트
+// 백엔드가 밀어주는 진행 이벤트.
+// 렌더링 중 오류가 나도 진행 자체는 계속돼야 하므로 통째로 감싼다.
 window.onProgress = function(ev){
+  try { renderProgress(ev || {}); }
+  catch (e){ logline("\n⚠️ 진행 표시 오류: " + errText(e)); }
+};
+
+function renderProgress(ev){
   switch (ev.phase){
     case "start":
       OUTDIR = ev.out; $("outdir").value = ev.out;
@@ -248,11 +393,20 @@ window.onProgress = function(ev){
     case "content_done":
       logline(`◀ ${ev.label} 완료 — 받음 ${ev.downloaded}, 스킵 ${ev.skipped}, 실패 ${ev.failed}`);
       break;
+    case "content_error":
+      // 한 종류(알림장/앨범)만 실패한 경우. 나머지는 계속 진행된다.
+      logline(`⚠️ ${ev.child} / ${ev.label} 실패: ${ev.error}`);
+      break;
     case "all_done": {
       const summary = `받음 ${ev.downloaded}, 스킵 ${ev.skipped}, 실패 ${ev.failed}`;
       if (ev.cancelled){
         $("status").textContent = `중단됨 — ${summary}`;
         logline(`\n⏹ 중단됨 — ${summary}`);
+      } else if (ev.errors){
+        // 일부 항목을 못 받았는데 "완료"로 보이면 안 된다.
+        setBar(100);
+        $("status").textContent = `일부 실패 — ${summary}`;
+        logline(`\n⚠️ ${ev.errors}건의 수집이 실패했습니다 — ${summary}`);
       } else {
         setBar(100);
         $("status").textContent = `완료! ${summary}`;
@@ -260,15 +414,30 @@ window.onProgress = function(ev){
       }
       $("open-btn").classList.remove("hidden");
       finishRun();
+      if (!ev.cancelled && ev.errors){
+        notify(
+          `일부 내용을 받지 못했습니다(${ev.errors}건). 로그를 확인한 뒤 ` +
+          `다시 시도하면 이미 받은 파일은 건너뜁니다.`,
+          false
+        );
+      }
       break;
     }
     case "error":
       logline(`\n⚠️ 오류: ${ev.error}`);
-      $("status").textContent = "오류: " + ev.error;
       finishRun();
+      showError(ev.error);
+      break;
+    case "ended":
+      // 백엔드 작업이 어떤 이유로든 끝났음을 알리는 최종 신호.
+      // 완료/오류 이벤트가 유실돼도 UI 가 "중단" 상태로 굳지 않게 한다.
+      if (running){
+        $("status").textContent = "작업이 종료되었습니다.";
+        finishRun();
+      }
       break;
   }
-};
+}
 </script>
 </body>
 </html>
