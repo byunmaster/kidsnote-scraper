@@ -83,7 +83,7 @@ def cmd_gui(args) -> int:
     except ImportError:
         print(
             "GUI 실행에 pywebview 가 필요합니다.\n"
-            "설치: pip install 'kidsnote-scraper[gui]'",
+            "설치: pip install 'kidsnote-downloader[gui]'",
             file=sys.stderr,
         )
         return 1
@@ -174,7 +174,7 @@ def _type_list(s: str) -> list[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="kidsnote-scraper",
+        prog="kidsnote-downloader",
         description="키즈노트 알림장·앨범의 사진/동영상 일괄 다운로드",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="상세 로그")

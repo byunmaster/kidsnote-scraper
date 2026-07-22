@@ -1,4 +1,4 @@
-"""python -m kidsnote_scraper 진입점."""
+"""python -m kidsnote_downloader 진입점."""
 
 import sys
 

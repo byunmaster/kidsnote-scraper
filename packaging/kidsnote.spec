@@ -18,8 +18,8 @@ ICON_ICO = os.path.join(ROOT, "packaging", "icon.ico")  # Windows
 
 datas = [
     (
-        os.path.join(ROOT, "src", "kidsnote_scraper", "gui", "web", "index.html"),
-        os.path.join("kidsnote_scraper", "gui", "web"),
+        os.path.join(ROOT, "src", "kidsnote_downloader", "gui", "web", "index.html"),
+        os.path.join("kidsnote_downloader", "gui", "web"),
     ),
 ]
 
@@ -60,7 +60,7 @@ if sys.platform == "darwin":
         coll,
         name=f"{APP_NAME}.app",
         icon=ICON_ICNS,
-        bundle_identifier="com.byunmaster.kidsnote-scraper",
+        bundle_identifier="com.byunmaster.kidsnote-downloader",
         info_plist={
             "NSHighResolutionCapable": True,
             "CFBundleName": "키즈노트 다운로더",

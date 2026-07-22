@@ -17,7 +17,7 @@ from ..scraper import CONTENT_TYPES, DEFAULT_TYPES, Scraper
 
 
 def _load_html() -> str:
-    return (files("kidsnote_scraper.gui") / "web" / "index.html").read_text(
+    return (files("kidsnote_downloader.gui") / "web" / "index.html").read_text(
         encoding="utf-8"
     )
 

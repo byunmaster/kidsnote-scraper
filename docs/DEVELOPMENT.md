@@ -8,18 +8,18 @@ Python 3.10 이상이 필요합니다.
 
 ```bash
 git clone <이 저장소 URL>
-cd kidsnote-scraper
+cd kidsnote-downloader
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e .            # kidsnote-scraper 명령이 설치됩니다
+pip install -e .            # kidsnote-downloader 명령이 설치됩니다
 ```
 
-설치 후 `kidsnote-scraper ...` 또는 `python -m kidsnote_scraper ...` 로 실행할 수 있습니다.
+설치 후 `kidsnote-downloader ...` 또는 `python -m kidsnote_downloader ...` 로 실행할 수 있습니다.
 
 ## GUI 실행
 
 ```bash
 pip install -e ".[gui]"     # pywebview 포함
-kidsnote-scraper gui        # 또는 kidsnote-scraper-gui
+kidsnote-downloader gui        # 또는 kidsnote-downloader-gui
 ```
 
 ## CLI 사용법
@@ -32,19 +32,19 @@ cp .env.example .env        # .env 에 아이디/비밀번호 입력 (.gitignore
 
 ```bash
 # 연결된 아이 목록
-kidsnote-scraper children
+kidsnote-downloader children
 
 # 콘텐츠 타입별 API 엔드포인트 자동 탐색
-kidsnote-scraper discover
+kidsnote-downloader discover
 
 # 알림장 + 앨범 사진·동영상 다운로드 (기본값)
-kidsnote-scraper download --out ./내려받기
+kidsnote-downloader download --out ./내려받기
 
 # 알림장만
-kidsnote-scraper download --types report
+kidsnote-downloader download --types report
 
 # 특정 날짜 이후만 / 첨부파일 포함 / 특정 아이만
-kidsnote-scraper download --since 2025-03-01 --include-files --children 12345
+kidsnote-downloader download --since 2025-03-01 --include-files --children 12345
 ```
 
 ### `download` 옵션
@@ -95,7 +95,7 @@ EXIF를 쓰면 파일 크기가 바뀌므로, 이미 보정된 파일(mtime 일�
 PyPA 권장 **src layout** 을 따릅니다.
 
 ```
-kidsnote-scraper/
+kidsnote-downloader/
 ├─ pyproject.toml            # 패키지 메타데이터 · 의존성 · 콘솔 명령 · ruff 설정
 ├─ README.md                 # 사용자용
 ├─ docs/DEVELOPMENT.md       # 이 문서
@@ -105,11 +105,11 @@ kidsnote-scraper/
 │  ├─ kidsnote.spec          # 빌드 스펙 (mac .app / win .exe)
 │  └─ make_icon.py, icon.*   # 앱 아이콘
 ├─ .github/workflows/build.yaml   # 태그 푸시 시 OS별 빌드 → Release 첨부
-└─ src/kidsnote_scraper/
+└─ src/kidsnote_downloader/
    ├─ client.py              # 로그인 · API 호출 · 파일 다운로드
    ├─ scraper.py             # 콘텐츠 순회 · 첨부 추출 · 폴더 정리 · 날짜 보정
    ├─ cli.py                 # 명령줄 인터페이스
-   ├─ __main__.py            # python -m kidsnote_scraper 진입점
+   ├─ __main__.py            # python -m kidsnote_downloader 진입점
    └─ gui/
       ├─ app.py              # pywebview 창 + JS↔파이썬 브리지
       └─ web/index.html      # UI (로그인·옵션·진행률)

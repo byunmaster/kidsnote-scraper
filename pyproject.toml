@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "kidsnote-scraper"
+name = "kidsnote-downloader"
 version = "1.1.0"
 description = "키즈노트 알림장·앨범의 사진/동영상 일괄 다운로더"
 readme = "README.md"
@@ -24,16 +24,16 @@ dev = [
 ]
 
 [project.scripts]
-kidsnote-scraper = "kidsnote_scraper.cli:main"
+kidsnote-downloader = "kidsnote_downloader.cli:main"
 
 [project.gui-scripts]
-kidsnote-scraper-gui = "kidsnote_scraper.gui.app:main"
+kidsnote-downloader-gui = "kidsnote_downloader.gui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"kidsnote_scraper.gui" = ["web/*.html"]
+"kidsnote_downloader.gui" = ["web/*.html"]
 
 [tool.ruff]
 line-length = 88

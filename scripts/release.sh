@@ -139,4 +139,4 @@ git push --follow-tags origin main
 
 echo ""
 echo "✅ 릴리즈 완료: $TAG"
-echo "   https://github.com/byunmaster/kidsnote-scraper/releases/tag/$TAG"
+echo "   https://github.com/byunmaster/kidsnote-downloader/releases/tag/$TAG"
