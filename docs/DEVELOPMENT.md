@@ -87,6 +87,30 @@ kidsnote_download/
 
 - **파일 수정시각(mtime)** → 항목 날짜로 (모든 파일)
 - **JPEG EXIF 촬영일** → 촬영일이 **없을 때만** 주입 (기존 EXIF는 보존)
+- **MP4/MOV 생성시각** → QuickTime 생성시각이 **비어 있을 때만**(0) 채움
+
+시각은 모두 해당 날짜의 **정오(KST)** 로 맞춥니다. 자정 근처 값은 보는 쪽 시간대에 따라 날짜가 하루씩 밀리는데, 정오면 앞뒤로 12시간 여유가 생겨 사실상 모든 시간대에서 날짜가 유지됩니다.
+
+시간대 해석이 갈리지 않도록 함께 적어 두는 값들:
+
+- JPEG: `OffsetTimeOriginal`/`OffsetTimeDigitized`/`OffsetTime` = `+09:00`. `DateTimeOriginal` 자체에는 시간대 필드가 없어서, 이게 없으면 사진 서버가 값을 UTC로 오해할 수 있습니다.
+- MP4/MOV: **두 곳에 씁니다.** 읽는 쪽이 참고하는 필드가 제각각이라 하나만 쓰면 어긋납니다.
+  - `mvhd`/`tkhd`/`mdhd` 의 creation·modification time — 규격상 **UTC 기준 1904-01-01 이후 초**. 정오(KST)에 해당하는 UTC 값(03:00Z)을 씁니다. 고정 크기 필드 덮어쓰기라 파일 길이가 변하지 않습니다.
+  - `moov/meta` 의 `com.apple.quicktime.creationdate`(exiftool 의 `Keys:CreationDate`) — **로컬시각 + 오프셋** 문자열(`2023-07-27T12:00:00+0900`). 시간대가 값 안에 들어 있어 해석의 여지가 없습니다.
+
+  키즈노트 동영상은 두 값이 모두 비어 있어 사진 서버가 촬영일을 알 수 없는데, 채워 두면 Immich 등이 촬영일로 인식합니다. 어느 쪽도 재인코딩하지 않습니다.
+
+`meta` 박스를 새로 넣으면 `mdat` 이 뒤로 밀리므로 **`stco`/`co64` 의 청크 오프셋을 전부 같이 옮깁니다**(안 하면 재생이 깨집니다). 쓰기 전에 최상위 박스가 파일 끝까지 빈틈없이 이어지는지 검사하고, 임시 파일에 쓴 뒤 교체해 중간에 실패해도 원본이 남게 합니다. `moov` 에 이미 `meta` 가 있거나 시각 값이 이미 채워져 있으면 손대지 않습니다.
+
+검증은 exiftool 로 세 값을 비교합니다(두 번째와 세 번째가 같아야 정상):
+
+```bash
+exiftool -s3 -QuickTime:CreateDate v.mp4                                   # 원시(UTC)
+TZ=Asia/Seoul exiftool -api QuickTimeUTC=1 -s3 -QuickTime:CreateDate v.mp4 # 로컬 변환
+exiftool -s3 -Keys:CreationDate v.mp4                                      # 로컬+오프셋
+```
+
+`metadata.json` 은 API 응답 원본이라 `created` 등은 UTC 그대로입니다.
 
 EXIF를 쓰면 파일 크기가 바뀌므로, 이미 보정된 파일(mtime 일치)은 다운로드/재작성을 건너뜁니다. 원본을 손대지 않으려면 `--no-date` 를 쓰세요.
 

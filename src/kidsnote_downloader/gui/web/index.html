@@ -25,6 +25,8 @@
     font-size: 14px; background: #fff;
   }
   input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px #3b82f633; }
+  /* 로그인 칸은 라벨 없이 플레이스홀더만 쓰므로 입력칸끼리 간격을 준다. */
+  #login-card input + input { margin-top: 10px; }
   button {
     font-size: 14px; font-weight: 600; border: none; border-radius: 8px;
     padding: 11px 16px; cursor: pointer; background: #2563eb; color: #fff;
@@ -70,10 +72,10 @@
 
   <!-- 로그인 -->
   <div class="card" id="login-card">
-    <label class="fld">아이디 (이메일 또는 전화번호)</label>
-    <input type="text" id="username" autocomplete="username" placeholder="키즈노트 아이디">
-    <label class="fld">비밀번호</label>
-    <input type="password" id="password" autocomplete="current-password" placeholder="비밀번호">
+    <input type="text" id="username" autocomplete="username"
+           placeholder="아이디 (이메일 또는 전화번호)">
+    <input type="password" id="password" autocomplete="current-password"
+           placeholder="비밀번호">
     <button class="full" id="login-btn" disabled>준비 중...</button>
     <div class="err" id="login-err"></div>
     <div class="muted">로그인 정보는 이 컴퓨터에서만 사용되며 저장되지 않습니다.</div>

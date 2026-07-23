@@ -74,7 +74,9 @@ def _login_message(status: int, err_code: str) -> str:
         not code or any(k in code for k in ("password", "invalid", "not_found", "user"))
     ):
         return "아이디 또는 비밀번호가 올바르지 않습니다. 다시 확인해 주세요."
-    if status == 429:
+    # 409 는 짧은 시간에 로그인을 반복하면 돌아온다(실측). 비밀번호 문제가
+    # 아니므로 자격 증명을 의심하게 만드는 문구를 쓰지 않는다.
+    if status in (409, 429):
         return (
             "로그인 시도가 많아 잠시 제한되었습니다. "
             "몇 분 뒤에 다시 시도해 주세요. (코드: BUSY)"

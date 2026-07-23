@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ class Attachment:
     size: int | None = None
     kind: str = "image"  # image | video | file
     date: str | None = None  # 항목 날짜(YYYY-MM-DD, KST) — 파일 날짜 보정용
+    ts: float | None = None  # 항목의 정확한 시각(epoch). 없으면 날짜 정오로 대체
 
 
 @dataclass
@@ -211,6 +213,7 @@ class Scraper:
             date = _item_date(item)
             if self.since and date and date < self.since:
                 continue
+            item_ts = _item_timestamp(item, date)
             item_dir = self._item_dir(child.name, label, item, date)
             attachments = extract_attachments(item, include_files=self.include_files)
             if not attachments and not _item_has_text(item):
@@ -218,6 +221,7 @@ class Scraper:
             _write_metadata(item_dir, item)
             for att in attachments:
                 att.date = date
+                att.ts = item_ts
                 dest = os.path.join(item_dir, att.filename)
                 tasks.append((att, dest))
             collected += 1
@@ -302,7 +306,7 @@ class Scraper:
             self.set_date
             and not self.overwrite
             and att.date
-            and _already_dated(dest, att.date)
+            and _already_dated(dest, att.date, att.ts)
         ):
             return False
         new = self.client.download_file(
@@ -310,7 +314,7 @@ class Scraper:
         )
         # 날짜 보정 적용(EXIF 는 없을 때만, mtime 은 항상).
         if self.set_date and att.date and os.path.exists(dest):
-            _apply_file_date(dest, att.date, att.kind)
+            _apply_file_date(dest, att.date, att.kind, att.ts)
         return new
 
     def _item_dir(
@@ -464,36 +468,75 @@ def _date_to_ts(date_str: str) -> float | None:
         return None
 
 
-def _already_dated(path: str, date_str: str) -> bool:
-    """파일 mtime 이 이미 항목 날짜로 설정돼 있으면 True(=처리 완료)."""
-    ts = _date_to_ts(date_str)
-    if ts is None:
+def _item_timestamp(item: dict, date_str: str | None) -> float | None:
+    """항목의 정확한 시각(epoch)을 반환. 알 수 없으면 None(= 정오로 대체).
+
+    앨범은 ``created`` 에 실제 시각(UTC)이 들어 있어 그대로 쓸 수 있다. 알림장의
+    ``date_written`` 은 날짜뿐이라 시각을 알 수 없다.
+
+    폴더 날짜와 파일 시각이 어긋나면 혼란스러우므로, 뽑아낸 시각의 KST 날짜가
+    항목 날짜와 다르면 쓰지 않는다.
+    """
+    for key in ("created", "modified"):
+        value = item.get(key)
+        if not isinstance(value, str) or len(value) < 19:
+            continue
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            continue  # 시간대를 모르면 해석할 수 없다
+        if date_str and dt.astimezone(_KST).date().isoformat() != date_str:
+            continue
+        return dt.timestamp()
+    return None
+
+
+def _already_dated(path: str, date_str: str, ts: float | None = None) -> bool:
+    """파일 mtime 이 이미 항목 시각으로 설정돼 있으면 True(=처리 완료).
+
+    예전 버전은 항상 정오를 썼으므로 정오도 '처리 완료'로 인정한다. 그러지
+    않으면 기존에 받아 둔 자료를 전부 다시 받게 된다.
+    """
+    candidates = [t for t in (ts, _date_to_ts(date_str)) if t is not None]
+    if not candidates:
         return False
     try:
-        return abs(os.path.getmtime(path) - ts) < 2
+        mtime = os.path.getmtime(path)
     except OSError:
         return False
+    return any(abs(mtime - t) < 2 for t in candidates)
 
 
-def _apply_file_date(path: str, date_str: str, kind: str) -> None:
-    """파일 날짜를 항목 날짜로 보정한다.
+def _apply_file_date(
+    path: str, date_str: str, kind: str, ts: float | None = None
+) -> None:
+    """파일 날짜를 항목 시각으로 보정한다.
 
-    - 파일 수정/접근 시각(mtime)을 해당 날짜 정오(KST)로 설정 → 파일 탐색기·
-      일부 사진앱의 날짜 정렬에 반영.
+    - 파일 수정/접근 시각(mtime) → 파일 탐색기·일부 사진앱의 날짜 정렬에 반영.
     - JPEG 은 EXIF 촬영일(DateTimeOriginal)이 없을 때만 주입 → 사진앱(애플/
       구글 포토)의 날짜 분류에 반영하되, 기존 EXIF 는 보존.
-    정오로 고정해 시간대 경계에서 날짜가 밀리는 것을 피한다.
+    - MP4/MOV 는 컨테이너(QuickTime) 생성시각이 비어 있을 때만 채운다 →
+      Immich 등 사진 서버가 촬영일로 인식한다.
+
+    ``ts`` 는 항목의 정확한 시각. 알 수 없으면(알림장 등) 그 날 정오(KST)를
+    쓴다 — 자정 근처 값은 보는 쪽 시간대에 따라 날짜가 밀리기 때문이다.
     """
-    ts = _date_to_ts(date_str)
+    if ts is None:
+        ts = _date_to_ts(date_str)
     if ts is None:
         return
-    # 이미 이 날짜로 보정된 파일이면 전부 건너뛴다(재실행 시 매우 빠름).
-    if _already_dated(path, date_str):
+    # 이미 이 시각으로 보정된 파일이면 전부 건너뛴다(재실행 시 매우 빠름).
+    if _already_dated(path, date_str, ts):
         return
-    # EXIF 쓰기가 파일을 재작성해 mtime 을 갱신하므로, EXIF 를 먼저 하고
-    # 파일 시각(mtime)은 맨 마지막에 설정한다.
-    if kind == "image" and path.lower().endswith((".jpg", ".jpeg")):
+    # 메타데이터 쓰기가 파일을 건드려 mtime 을 갱신하므로, 메타데이터를 먼저
+    # 처리하고 파일 시각(mtime)은 맨 마지막에 설정한다.
+    lower = path.lower()
+    if kind == "image" and lower.endswith((".jpg", ".jpeg")):
         _set_jpeg_exif_date(path, datetime.fromtimestamp(ts, _KST))
+    elif lower.endswith((".mp4", ".m4v", ".mov")):
+        _set_mp4_date(path, ts)
     try:
         os.utime(path, (ts, ts))
     except OSError:
@@ -504,11 +547,20 @@ def _apply_file_date(path: str, date_str: str, kind: str) -> None:
 _EXIF_HEAD_BYTES = 65536
 
 
-def _set_jpeg_exif_date(path: str, dt: datetime) -> None:
-    """JPEG 에 EXIF 촬영일이 없으면 주입한다(있으면 그대로 둔다).
+# 촬영일 태그(DateTimeOriginal)에는 시간대 필드가 없다. 오프셋을 함께 적어 두면
+# 사진 서버가 그 시각을 UTC 로 오해하지 않는다(EXIF 2.31 OffsetTime*).
+# 키즈노트는 한국 서비스이고 사진도 한국에서 찍히므로 KST 로 본다.
+_EXIF_OFFSET = b"+09:00"
 
-    촬영일 확인은 파일 전체가 아니라 앞부분(_EXIF_HEAD_BYTES)만 읽어서 한다.
-    실제 재작성(전체 파일)은 촬영일이 없는 경우에만 일어난다.
+
+def _set_jpeg_exif_date(path: str, dt: datetime) -> None:
+    """JPEG 의 EXIF 날짜 정보를 보완한다. 기존 값은 절대 덮어쓰지 않는다.
+
+    - 촬영일이 없으면 항목 시각을 주입한다.
+    - 촬영일은 있는데 시간대 오프셋이 없으면 오프셋만 채운다(촬영일은 그대로).
+
+    확인은 파일 전체가 아니라 앞부분(_EXIF_HEAD_BYTES)만 읽어서 하고, 실제
+    재작성(전체 파일)은 채울 것이 있을 때만 일어난다.
     """
     try:
         import piexif
@@ -520,17 +572,200 @@ def _set_jpeg_exif_date(path: str, dt: datetime) -> None:
         exif = piexif.load(head)
     except Exception:
         return  # 판단 불가 → 원본을 건드리지 않음
+
     exif_ifd = exif.setdefault("Exif", {})
-    if exif_ifd.get(piexif.ExifIFD.DateTimeOriginal):
-        return  # 이미 촬영일이 있음 → 보존
-    stamp = dt.strftime("%Y:%m:%d %H:%M:%S").encode()
-    exif_ifd[piexif.ExifIFD.DateTimeOriginal] = stamp
-    exif_ifd[piexif.ExifIFD.DateTimeDigitized] = stamp
-    exif.setdefault("0th", {})[piexif.ImageIFD.DateTime] = stamp
+    changed = False
+
+    if not exif_ifd.get(piexif.ExifIFD.DateTimeOriginal):
+        stamp = dt.strftime("%Y:%m:%d %H:%M:%S").encode()
+        exif_ifd[piexif.ExifIFD.DateTimeOriginal] = stamp
+        exif_ifd[piexif.ExifIFD.DateTimeDigitized] = stamp
+        exif.setdefault("0th", {})[piexif.ImageIFD.DateTime] = stamp
+        changed = True
+
+    # 오프셋은 비어 있는 것만 채운다(휴대폰이 남긴 값이 있으면 그대로 둔다).
+    for tag in (
+        piexif.ExifIFD.OffsetTimeOriginal,
+        piexif.ExifIFD.OffsetTimeDigitized,
+        piexif.ExifIFD.OffsetTime,
+    ):
+        if not exif_ifd.get(tag):
+            exif_ifd[tag] = _EXIF_OFFSET
+            changed = True
+
+    if not changed:
+        return
     try:
-        piexif.insert(piexif.dump(exif), path)  # 없는 것만 전체 재작성
+        piexif.insert(piexif.dump(exif), path)
     except Exception:
         pass
+
+
+# MP4/QuickTime 시각은 1904-01-01(UTC) 기준 초. 유닉스 epoch 과의 차이.
+_MP4_EPOCH_DELTA = 2082844800
+# version/flags 다음에 creation·modification time 이 이어지는 박스들.
+_MP4_TIME_BOXES = (b"mvhd", b"tkhd", b"mdhd")
+# 하위 박스를 품고 있어 재귀 탐색이 필요한 컨테이너 박스.
+_MP4_CONTAINERS = (b"moov", b"trak", b"mdia", b"minf", b"stbl")
+# 애플이 쓰는 촬영일시 키. 시간대 오프셋을 포함한 문자열이라 해석의 여지가 없다.
+_MP4_CREATIONDATE_KEY = b"com.apple.quicktime.creationdate"
+
+
+def _set_mp4_date(path: str, ts: float) -> None:
+    """MP4/MOV 에 촬영일시를 기록한다(비어 있을 때만).
+
+    두 곳에 쓴다. 읽는 쪽이 참고하는 필드가 제각각이라 하나만 쓰면 어긋난다.
+
+    - ``mvhd``/``tkhd``/``mdhd`` 의 생성·수정 시각: 규격상 **UTC** 절대 시각.
+    - ``moov/meta`` 의 ``com.apple.quicktime.creationdate``: **로컬시각 +
+      오프셋** 문자열(예: ``2023-07-27T12:00:00+0900``).
+
+    키즈노트 동영상은 두 값이 모두 없어 사진 서버가 촬영일을 알 수 없다. 이미
+    값이 있으면 실제 촬영 정보로 보고 건드리지 않는다.
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+    except OSError:
+        return
+
+    try:
+        if not _patch_mp4_times(data, 0, len(data), int(ts) + _MP4_EPOCH_DELTA):
+            return  # 채울 시각 필드가 없었다(이미 값이 있거나 형식이 다름)
+        stamp = datetime.fromtimestamp(ts, _KST).strftime("%Y-%m-%dT%H:%M:%S%z")
+        data = _insert_mp4_creationdate(data, stamp)
+        if not _mp4_structure_ok(data):
+            return  # 결과가 이상하면 원본을 그대로 둔다
+    except (ValueError, struct.error, IndexError):
+        return
+
+    # 통째로 다시 쓰므로, 중간에 실패해도 원본이 남도록 임시 파일 → 교체.
+    tmp = path + ".meta"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _mp4_boxes(data, start: int, end: int):
+    """[start, end) 구간의 박스를 (offset, size, type, body) 로 순회한다."""
+    off = start
+    while off + 8 <= end:
+        size, box_type = struct.unpack(">I4s", data[off : off + 8])
+        body = off + 8
+        if size == 1:  # 64비트 확장 크기
+            size = struct.unpack(">Q", data[off + 8 : off + 16])[0]
+            body = off + 16
+        elif size == 0:  # 파일 끝까지
+            size = end - off
+        if size < 8 or off + size > end:
+            return  # 손상됐거나 우리가 다룰 수 있는 형식이 아님
+        yield off, size, box_type, body
+        off += size
+
+
+def _mp4_find(data, start: int, end: int, box_type: bytes):
+    for off, size, typ, body in _mp4_boxes(data, start, end):
+        if typ == box_type:
+            return off, size, body
+    return None
+
+
+def _patch_mp4_times(data: bytearray, start: int, end: int, stamp: int) -> int:
+    """mvhd/tkhd/mdhd 의 시각이 0 이면 채운다. 채운 박스 수를 반환."""
+    filled = 0
+    for off, size, typ, body in _mp4_boxes(data, start, end):
+        if typ in _MP4_CONTAINERS:
+            filled += _patch_mp4_times(data, body, off + size, stamp)
+        elif typ in _MP4_TIME_BOXES:
+            wide = data[body] == 1  # version
+            fmt = ">QQ" if wide else ">II"
+            width = struct.calcsize(fmt)
+            at = body + 4  # version(1) + flags(3) 다음
+            if at + width > off + size:
+                continue
+            created, modified = struct.unpack_from(fmt, data, at)
+            if created or modified:
+                continue  # 이미 값이 있음 → 보존
+            if not wide and stamp > 0xFFFFFFFF:
+                continue  # 32비트 필드에 담기지 않는 값
+            struct.pack_into(fmt, data, at, stamp, stamp)
+            filled += 1
+    return filled
+
+
+def _insert_mp4_creationdate(data: bytearray, stamp: str) -> bytearray:
+    """moov 에 creationdate 키를 담은 meta 박스를 추가한다.
+
+    삽입한 만큼 mdat 이 뒤로 밀리므로 stco/co64 의 청크 오프셋도 함께 옮긴다.
+    이 보정을 빠뜨리면 재생이 깨진다. moov 에 이미 meta 가 있으면 손대지 않는다.
+    """
+    moov = _mp4_find(data, 0, len(data), b"moov")
+    if not moov:
+        return data
+    moov_off, moov_size, moov_body = moov
+    moov_end = moov_off + moov_size
+    if _mp4_find(data, moov_body, moov_end, b"meta"):
+        return data
+
+    meta = _build_mp4_keys_meta(stamp)
+    _shift_mp4_chunk_offsets(data, moov_body, moov_end, moov_end, len(meta))
+    struct.pack_into(">I", data, moov_off, moov_size + len(meta))
+    return data[:moov_end] + meta + data[moov_end:]
+
+
+def _build_mp4_keys_meta(stamp: str) -> bytearray:
+    """creationdate 키 하나를 담은 meta(hdlr+keys+ilst) 박스를 만든다."""
+
+    def box(box_type: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(payload), box_type) + payload
+
+    # 핸들러 종류 'mdta' = 키 기반 메타데이터.
+    hdlr = box(b"hdlr", bytes(8) + b"mdta" + bytes(13))
+    key = struct.pack(">I4s", 8 + len(_MP4_CREATIONDATE_KEY), b"mdta")
+    keys = box(b"keys", bytes(4) + struct.pack(">I", 1) + key + _MP4_CREATIONDATE_KEY)
+    # data 박스: 타입 1 = UTF-8 문자열, 로케일 0.
+    value = box(b"data", struct.pack(">II", 1, 0) + stamp.encode())
+    # ilst 항목의 '타입' 자리에는 keys 의 1-기반 인덱스가 들어간다.
+    ilst = box(b"ilst", struct.pack(">II", 8 + len(value), 1) + value)
+    # moov 직속 meta 는 QuickTime 스타일이라 version/flags 를 두지 않는다.
+    return bytearray(box(b"meta", hdlr + keys + ilst))
+
+
+def _shift_mp4_chunk_offsets(
+    data: bytearray, start: int, end: int, insert_at: int, delta: int
+) -> None:
+    """stco/co64 항목 중 삽입 지점 이후를 가리키는 값에 delta 를 더한다."""
+    for off, size, typ, body in _mp4_boxes(data, start, end):
+        if typ in _MP4_CONTAINERS:
+            _shift_mp4_chunk_offsets(data, body, off + size, insert_at, delta)
+        elif typ in (b"stco", b"co64"):
+            fmt = ">Q" if typ == b"co64" else ">I"
+            width = struct.calcsize(fmt)
+            count = struct.unpack_from(">I", data, body + 4)[0]
+            at = body + 8
+            for _ in range(count):
+                if at + width > off + size:
+                    break
+                (value,) = struct.unpack_from(fmt, data, at)
+                if value >= insert_at:
+                    struct.pack_into(fmt, data, at, value + delta)
+                at += width
+
+
+def _mp4_structure_ok(data) -> bool:
+    """최상위 박스들이 파일 끝까지 빈틈없이 이어지는지 확인한다."""
+    covered = 0
+    for off, size, _typ, _body in _mp4_boxes(data, 0, len(data)):
+        if off != covered:
+            return False
+        covered = off + size
+    return covered == len(data)
 
 
 def _first_line(text: str | None) -> str:
